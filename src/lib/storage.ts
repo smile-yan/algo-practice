@@ -32,3 +32,22 @@ export function markPassed(problemId: string): Set<string> {
   savePassed(passed);
   return passed;
 }
+
+/** 读取数值类型的界面偏好（如面板尺寸），缺省返回 fallback */
+export function loadNum(key: string, fallback: number): number {
+  const v = Number(localStorage.getItem(key));
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+export function saveNum(key: string, value: number) {
+  localStorage.setItem(key, String(value));
+}
+
+export function loadBool(key: string, fallback: boolean): boolean {
+  const raw = localStorage.getItem(key);
+  return raw === null ? fallback : raw === "1";
+}
+
+export function saveBool(key: string, value: boolean) {
+  localStorage.setItem(key, value ? "1" : "0");
+}

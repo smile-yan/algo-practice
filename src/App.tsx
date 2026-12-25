@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { getProblem, listProblems, type Problem, type ProblemSummary } from "./lib/api";
-import { loadPassed, markPassed } from "./lib/storage";
+import { loadBool, loadNum, loadPassed, markPassed, saveBool, saveNum } from "./lib/storage";
 import ProblemList from "./components/ProblemList";
 import ProblemView from "./components/ProblemView";
+import ResizeHandle from "./components/ResizeHandle";
+
+const SIDEBAR_W_KEY = "algo:ui.sidebarW";
+const SIDEBAR_COLLAPSED_KEY = "algo:ui.sidebarCollapsed";
+const SIDEBAR_MIN = 180;
+const SIDEBAR_MAX = 480;
 
 export default function App() {
   const [problems, setProblems] = useState<ProblemSummary[]>([]);
@@ -10,6 +16,9 @@ export default function App() {
   const [problem, setProblem] = useState<Problem | null>(null);
   const [passed, setPassed] = useState<Set<string>>(() => loadPassed());
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [sidebarW, setSidebarW] = useState(() => loadNum(SIDEBAR_W_KEY, 260));
+  const [collapsed, setCollapsed] = useState(() => loadBool(SIDEBAR_COLLAPSED_KEY, false));
 
   useEffect(() => {
     listProblems()
@@ -36,18 +45,53 @@ export default function App() {
     setPassed(markPassed(id));
   }, []);
 
+  function toggleCollapsed(next: boolean) {
+    setCollapsed(next);
+    saveBool(SIDEBAR_COLLAPSED_KEY, next);
+  }
+
   return (
     <div className="app">
-      <aside className="sidebar">
-        <div className="sidebar-title">Algo Practice</div>
-        {loadError && <div className="sidebar-error">{loadError}</div>}
-        <ProblemList
-          problems={problems}
-          activeId={activeId}
-          passed={passed}
-          onSelect={setActiveId}
-        />
-      </aside>
+      {collapsed ? (
+        <div className="sidebar-rail">
+          <button
+            className="rail-btn"
+            onClick={() => toggleCollapsed(false)}
+            title="展开题目列表"
+          >
+            »
+          </button>
+          <span className="rail-title">Algo Practice</span>
+        </div>
+      ) : (
+        <>
+          <aside className="sidebar" style={{ width: sidebarW }}>
+            <div className="sidebar-title">
+              <span>Algo Practice</span>
+              <button
+                className="icon-btn"
+                onClick={() => toggleCollapsed(true)}
+                title="折叠侧边栏"
+              >
+                «
+              </button>
+            </div>
+            {loadError && <div className="sidebar-error">{loadError}</div>}
+            <ProblemList
+              problems={problems}
+              activeId={activeId}
+              passed={passed}
+              onSelect={setActiveId}
+            />
+          </aside>
+          <ResizeHandle
+            direction="row"
+            getSize={() => sidebarW}
+            onResize={(w) => setSidebarW(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w)))}
+            onResizeEnd={() => saveNum(SIDEBAR_W_KEY, sidebarW)}
+          />
+        </>
+      )}
       <main className="main">
         {problem ? (
           <ProblemView key={problem.id} problem={problem} onPassed={handlePassed} />

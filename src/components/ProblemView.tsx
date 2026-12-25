@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   LANG_LABEL,
   runProblem,
@@ -7,9 +7,17 @@ import {
   type Problem,
 } from "../lib/api";
 import { renderMarkdown } from "../lib/markdown";
-import { loadDraft, saveDraft } from "../lib/storage";
+import { loadDraft, loadNum, saveDraft, saveNum } from "../lib/storage";
 import CodeEditor from "./CodeEditor";
+import ResizeHandle from "./ResizeHandle";
 import TestResults from "./TestResults";
+
+const DESC_W_KEY = "algo:ui.descW";
+const RESULTS_H_KEY = "algo:ui.resultsH";
+const DESC_MIN = 280;
+const EDITOR_MIN = 320;
+const RESULTS_MIN = 90;
+const EDITOR_BOX_MIN = 180;
 
 interface Props {
   problem: Problem;
@@ -26,6 +34,11 @@ export default function ProblemView({ problem, onPassed }: Props) {
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState<JudgeReport | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const [descW, setDescW] = useState(() => loadNum(DESC_W_KEY, 480));
+  const [resultsH, setResultsH] = useState(() => loadNum(RESULTS_H_KEY, 220));
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const editorPaneRef = useRef<HTMLElement>(null);
 
   // 切换题目或语言时：有草稿读草稿，没有则回退到模板
   useEffect(() => {
@@ -86,8 +99,8 @@ export default function ProblemView({ problem, onPassed }: Props) {
         </span>
       </header>
 
-      <div className="problem-body">
-        <section className="description-pane">
+      <div className="problem-body" ref={bodyRef}>
+        <section className="description-pane" style={{ width: descW }}>
           <div
             className="markdown"
             dangerouslySetInnerHTML={{ __html: descriptionHtml }}
@@ -129,7 +142,17 @@ export default function ProblemView({ problem, onPassed }: Props) {
           ))}
         </section>
 
-        <section className="editor-pane">
+        <ResizeHandle
+          direction="row"
+          getSize={() => descW}
+          onResize={(w) => {
+            const max = (bodyRef.current?.clientWidth ?? w + EDITOR_MIN) - EDITOR_MIN;
+            setDescW(Math.min(Math.max(DESC_MIN, w), Math.max(DESC_MIN, max)));
+          }}
+          onResizeEnd={() => saveNum(DESC_W_KEY, descW)}
+        />
+
+        <section className="editor-pane" ref={editorPaneRef}>
           <div className="editor-toolbar">
             <select value={lang} onChange={(e) => switchLang(e.target.value as Lang)}>
               {(Object.keys(LANG_LABEL) as Lang[]).map((l) => (
@@ -152,7 +175,17 @@ export default function ProblemView({ problem, onPassed }: Props) {
           </div>
 
           {error && <pre className="compile-error">{error}</pre>}
-          <div className="results-box">
+          <ResizeHandle
+            direction="col"
+            getSize={() => resultsH}
+            onResize={(h) => {
+              const max =
+                (editorPaneRef.current?.clientHeight ?? h + EDITOR_BOX_MIN) - EDITOR_BOX_MIN;
+              setResultsH(Math.min(Math.max(RESULTS_MIN, h), Math.max(RESULTS_MIN, max)));
+            }}
+            onResizeEnd={() => saveNum(RESULTS_H_KEY, resultsH)}
+          />
+          <div className="results-box" style={{ height: resultsH }}>
             <TestResults report={report} running={running} />
           </div>
         </section>
