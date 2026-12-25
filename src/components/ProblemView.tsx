@@ -40,6 +40,25 @@ export default function ProblemView({ problem, onPassed }: Props) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const editorPaneRef = useRef<HTMLElement>(null);
 
+  // 窗口缩放（含页面缩放）时重新钳制题面宽度与结果区高度，
+  // 避免拖拽产生的大尺寸在容器变小后把编辑器挤没
+  useEffect(() => {
+    const body = bodyRef.current;
+    const pane = editorPaneRef.current;
+    if (!body || !pane) return;
+    const clamp = () => {
+      setDescW((w) => Math.min(w, Math.max(DESC_MIN, body.clientWidth - EDITOR_MIN)));
+      setResultsH((h) =>
+        Math.min(h, Math.max(RESULTS_MIN, pane.clientHeight - EDITOR_BOX_MIN)),
+      );
+    };
+    clamp();
+    const ro = new ResizeObserver(clamp);
+    ro.observe(body);
+    ro.observe(pane);
+    return () => ro.disconnect();
+  }, []);
+
   // 切换题目或语言时：有草稿读草稿，没有则回退到模板
   useEffect(() => {
     setCode(loadDraft(problem.id, lang) ?? problem.templates[lang]);

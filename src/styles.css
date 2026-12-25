@@ -226,6 +226,8 @@ body {
 
 /* ---------- 主区域 ---------- */
 .main {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -399,7 +401,7 @@ pre {
 /* ---------- 结果 ---------- */
 .results-box {
   flex-shrink: 0;
-  overflow-y: auto;
+  overflow: auto;
   padding: 10px 14px;
 }
 
