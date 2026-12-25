@@ -1,0 +1,162 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  LANG_LABEL,
+  runProblem,
+  type JudgeReport,
+  type Lang,
+  type Problem,
+} from "../lib/api";
+import { renderMarkdown } from "../lib/markdown";
+import { loadDraft, saveDraft } from "../lib/storage";
+import CodeEditor from "./CodeEditor";
+import TestResults from "./TestResults";
+
+interface Props {
+  problem: Problem;
+  onPassed: (id: string) => void;
+}
+
+export default function ProblemView({ problem, onPassed }: Props) {
+  const [lang, setLang] = useState<Lang>(() => {
+    return (localStorage.getItem("algo:lang") as Lang) || "cpp";
+  });
+  const [code, setCode] = useState<string>(() => {
+    return loadDraft(problem.id, lang) ?? problem.templates[lang];
+  });
+  const [running, setRunning] = useState(false);
+  const [report, setReport] = useState<JudgeReport | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // 切换题目或语言时：有草稿读草稿，没有则回退到模板
+  useEffect(() => {
+    setCode(loadDraft(problem.id, lang) ?? problem.templates[lang]);
+    setReport(null);
+    setError(null);
+  }, [problem, lang]);
+
+  const descriptionHtml = useMemo(
+    () => renderMarkdown(problem.description),
+    [problem.description],
+  );
+
+  function switchLang(next: Lang) {
+    setLang(next);
+    localStorage.setItem("algo:lang", next);
+  }
+
+  function handleChange(value: string) {
+    setCode(value);
+    saveDraft(problem.id, lang, value);
+  }
+
+  function resetToTemplate() {
+    setCode(problem.templates[lang]);
+    saveDraft(problem.id, lang, problem.templates[lang]);
+  }
+
+  async function handleRun() {
+    setRunning(true);
+    setError(null);
+    setReport(null);
+    try {
+      const result = await runProblem(problem.id, lang, code);
+      setReport(result);
+      if (result.overall === "AC") {
+        onPassed(problem.id);
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  return (
+    <div className="problem-view">
+      <header className="problem-header">
+        <h1>{problem.title}</h1>
+        <span className="diff-badge">{problem.difficulty}</span>
+        {problem.tags.map((t) => (
+          <span key={t} className="tag">
+            {t}
+          </span>
+        ))}
+        <span className="limit-hint">
+          时间限制 {problem.time_limit_ms} ms · 内存限制 {problem.memory_limit_mb} MB
+        </span>
+      </header>
+
+      <div className="problem-body">
+        <section className="description-pane">
+          <div
+            className="markdown"
+            dangerouslySetInnerHTML={{ __html: descriptionHtml }}
+          />
+
+          <h3>输入格式</h3>
+          <p>{problem.input_format}</p>
+          <h3>输出格式</h3>
+          <p>{problem.output_format}</p>
+
+          {problem.constraints.length > 0 && (
+            <>
+              <h3>数据范围</h3>
+              <ul>
+                {problem.constraints.map((c, i) => (
+                  <li key={i}>{c}</li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          {problem.examples.map((ex, i) => (
+            <div key={i} className="example">
+              <h3>样例 {i + 1}</h3>
+              <div className="io-pair">
+                <div>
+                  <div className="io-label">输入</div>
+                  <pre>{ex.input}</pre>
+                </div>
+                <div>
+                  <div className="io-label">输出</div>
+                  <pre>{ex.output}</pre>
+                </div>
+              </div>
+              {ex.explanation && (
+                <p className="example-explanation">说明：{ex.explanation}</p>
+              )}
+            </div>
+          ))}
+        </section>
+
+        <section className="editor-pane">
+          <div className="editor-toolbar">
+            <select value={lang} onChange={(e) => switchLang(e.target.value as Lang)}>
+              {(Object.keys(LANG_LABEL) as Lang[]).map((l) => (
+                <option key={l} value={l}>
+                  {LANG_LABEL[l]}
+                </option>
+              ))}
+            </select>
+            <button className="btn-secondary" onClick={resetToTemplate}>
+              重置代码
+            </button>
+            <span className="spacer" />
+            <button className="btn-primary" onClick={handleRun} disabled={running}>
+              {running ? "评测中…" : "运行"}
+            </button>
+          </div>
+
+          <div className="editor-box">
+            <CodeEditor value={code} lang={lang} onChange={handleChange} />
+          </div>
+
+          {error && <pre className="compile-error">{error}</pre>}
+          <div className="results-box">
+            <TestResults report={report} running={running} />
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
