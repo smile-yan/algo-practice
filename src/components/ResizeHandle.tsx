@@ -6,6 +6,8 @@ type Direction = "row" | "col";
 interface Props {
   /** row: 竖直分割线，水平拖动改变宽度；col: 水平分割线，垂直拖动改变高度 */
   direction: Direction;
+  /** 反向：被调整的面板贴在分割线之后（如固定在底部的面板），拖动量需要取反 */
+  reverse?: boolean;
   /** 拖动开始时读取当前尺寸 */
   getSize: () => number;
   /** 拖动过程中回传新尺寸（已在调用处做边界钳制） */
@@ -14,7 +16,13 @@ interface Props {
   onResizeEnd?: () => void;
 }
 
-export default function ResizeHandle({ direction, getSize, onResize, onResizeEnd }: Props) {
+export default function ResizeHandle({
+  direction,
+  reverse = false,
+  getSize,
+  onResize,
+  onResizeEnd,
+}: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
 
@@ -35,7 +43,8 @@ export default function ResizeHandle({ direction, getSize, onResize, onResizeEnd
 
     const handleMove = (ev: PointerEvent) => {
       const pos = direction === "row" ? ev.clientX : ev.clientY;
-      onResize(startSize + pos - startPos);
+      const delta = reverse ? startPos - pos : pos - startPos;
+      onResize(startSize + delta);
     };
     const handleUp = () => {
       el.removeEventListener("pointermove", handleMove);

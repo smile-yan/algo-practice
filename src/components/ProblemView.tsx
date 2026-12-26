@@ -194,8 +194,10 @@ export default function ProblemView({ problem, onPassed }: Props) {
           </div>
 
           {error && <pre className="compile-error">{error}</pre>}
+          {/* 结果面板贴底：往上拖是放大 */}
           <ResizeHandle
             direction="col"
+            reverse
             getSize={() => resultsH}
             onResize={(h) => {
               const max =
