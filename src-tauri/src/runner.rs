@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 
 use crate::problems::Problem;
 
-/// 输出/报错回显的最大长度，超出截断，避免报告过大
-const MAX_CAPTURE: usize = 64 * 1024;
+/// 输出/报错最多保留的长度。超过后继续读取并丢弃而不是关闭管道：
+/// 管道一关，还在输出的程序就会因 EPIPE 崩溃，被误判为 RE
+const MAX_CAPTURE: usize = 64 * 1024 * 1024;
 /// 存入报告的文本截断长度
 const MAX_REPORT_CHARS: usize = 2000;
 
@@ -78,6 +79,35 @@ fn truncate(s: &str) -> String {
     }
 }
 
+/// 捕获上限的可读形式，例如 `64 MB`
+fn limit_label(cap: usize) -> String {
+    if cap >= 1024 * 1024 {
+        format!("{} MB", cap / (1024 * 1024))
+    } else {
+        format!("{} KB", cap / 1024)
+    }
+}
+
+/// 读取到 EOF 为止，最多保留 `cap` 字节；返回 (内容, 是否超出上限)。
+/// 超出部分继续读取并丢弃，不提前关闭管道
+fn read_capped(mut reader: impl Read, cap: usize) -> (Vec<u8>, bool) {
+    let mut buf = Vec::new();
+    let _ = reader.by_ref().take(cap as u64).read_to_end(&mut buf);
+    if buf.len() < cap {
+        return (buf, false);
+    }
+    // 读满了上限，继续把剩余数据读掉
+    let mut overflow = false;
+    let mut chunk = [0u8; 64 * 1024];
+    while let Ok(n) = reader.read(&mut chunk) {
+        if n == 0 {
+            break;
+        }
+        overflow = true;
+    }
+    (buf, overflow)
+}
+
 /// 在 PATH 中依次探测可用工具
 fn find_tool(candidates: &[&str]) -> Option<String> {
     candidates
@@ -95,10 +125,7 @@ fn find_tool(candidates: &[&str]) -> Option<String> {
 }
 
 /// 编译（或 Python 语法预检），成功返回待运行程序的启动方式
-fn prepare(
-    lang: Lang,
-    workdir: &Path,
-) -> Result<Box<dyn FnMut() -> Command>, String> {
+fn prepare(lang: Lang, workdir: &Path) -> Result<Box<dyn FnMut() -> Command>, String> {
     match lang {
         Lang::Cpp => {
             let compiler = find_tool(&["g++", "clang++", "c++"])
@@ -138,7 +165,11 @@ fn prepare(
             let script = workdir.join("main.py");
             // 语法预检，把语法错误归类为 CE 而不是运行期 RE
             let check = Command::new(&interpreter)
-                .args(["-c", "import ast,sys; ast.parse(open(sys.argv[1], encoding='utf-8').read())", script.to_str().unwrap_or("main.py")])
+                .args([
+                    "-c",
+                    "import ast,sys; ast.parse(open(sys.argv[1], encoding='utf-8').read())",
+                    script.to_str().unwrap_or("main.py"),
+                ])
                 .output()
                 .map_err(|e| format!("启动 Python 解释器 {interpreter} 失败: {e}"))?;
             if !check.status.success() {
@@ -157,10 +188,17 @@ struct RunOutcome {
     status: CaseStatus,
     time_ms: u64,
     actual: String,
+    /// stdout 超过了捕获上限，`actual` 只是不完整的前缀
+    overflow: bool,
 }
 
 /// 运行单组测试：喂 stdin、限时、收 stdout/stderr
-fn run_case(spawn: &mut dyn FnMut() -> Command, input: &str, time_limit: Duration) -> RunOutcome {
+fn run_case(
+    spawn: &mut dyn FnMut() -> Command,
+    input: &str,
+    time_limit: Duration,
+    capture_cap: usize,
+) -> RunOutcome {
     let start = Instant::now();
     let mut child = match spawn()
         .stdin(Stdio::piped())
@@ -174,34 +212,27 @@ fn run_case(spawn: &mut dyn FnMut() -> Command, input: &str, time_limit: Duratio
                 status: CaseStatus::Re,
                 time_ms: 0,
                 actual: format!("无法启动程序: {e}"),
-            }
+                overflow: false,
+            };
         }
     };
 
+    // stdin 写入放到独立线程：输入超过管道缓冲区（64 KB）而程序又不读 stdin 时，
+    // 同步 write_all 会一直阻塞，后面的超时判定永远执行不到。
+    // 程序退出或被杀后管道断开，线程自行结束；这里不等它，免得被持有管道的子进程拖住
     if let Some(mut stdin) = child.stdin.take() {
-        // 程序提前退出导致管道断开是可接受的
-        let _ = stdin.write_all(input.as_bytes());
+        let bytes = input.as_bytes().to_vec();
+        std::thread::spawn(move || {
+            // 程序提前退出导致管道断开是可接受的
+            let _ = stdin.write_all(&bytes);
+        });
     }
 
     // 单独线程收管道，避免程序输出超过管道缓冲（64KB）后死锁
-    let mut stdout_pipe = child.stdout.take().expect("stdout piped");
-    let mut stderr_pipe = child.stderr.take().expect("stderr piped");
-    let stdout_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout_pipe
-            .by_ref()
-            .take(MAX_CAPTURE as u64)
-            .read_to_end(&mut buf);
-        buf
-    });
-    let stderr_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr_pipe
-            .by_ref()
-            .take(MAX_CAPTURE as u64)
-            .read_to_end(&mut buf);
-        buf
-    });
+    let stdout_pipe = child.stdout.take().expect("stdout piped");
+    let stderr_pipe = child.stderr.take().expect("stderr piped");
+    let stdout_thread = std::thread::spawn(move || read_capped(stdout_pipe, capture_cap));
+    let stderr_thread = std::thread::spawn(move || read_capped(stderr_pipe, capture_cap));
 
     let timed_out = loop {
         match child.try_wait() {
@@ -221,13 +252,14 @@ fn run_case(spawn: &mut dyn FnMut() -> Command, input: &str, time_limit: Duratio
                     status: CaseStatus::Re,
                     time_ms: start.elapsed().as_millis() as u64,
                     actual: format!("等待程序结束失败: {e}"),
+                    overflow: false,
                 };
             }
         }
     };
 
-    let stdout = stdout_thread.join().unwrap_or_default();
-    let stderr = stderr_thread.join().unwrap_or_default();
+    let (stdout, overflow) = stdout_thread.join().unwrap_or_default();
+    let (stderr, _) = stderr_thread.join().unwrap_or_default();
     let time_ms = start.elapsed().as_millis() as u64;
 
     if timed_out {
@@ -235,6 +267,7 @@ fn run_case(spawn: &mut dyn FnMut() -> Command, input: &str, time_limit: Duratio
             status: CaseStatus::Tle,
             time_ms: time_limit.as_millis() as u64,
             actual: String::new(),
+            overflow: false,
         };
     }
 
@@ -246,7 +279,8 @@ fn run_case(spawn: &mut dyn FnMut() -> Command, input: &str, time_limit: Duratio
                 status: CaseStatus::Re,
                 time_ms,
                 actual: format!("获取退出状态失败: {e}"),
-            }
+                overflow: false,
+            };
         }
     };
 
@@ -258,17 +292,29 @@ fn run_case(spawn: &mut dyn FnMut() -> Command, input: &str, time_limit: Duratio
             status,
             time_ms,
             actual: err_text,
+            overflow,
         }
     } else {
         RunOutcome {
             status,
             time_ms,
             actual: text,
+            overflow,
         }
     }
 }
 
 pub fn judge(problem: &Problem, lang_str: &str, source: &str) -> JudgeReport {
+    judge_with_capture(problem, lang_str, source, MAX_CAPTURE)
+}
+
+/// `capture_cap` 为 stdout/stderr 的保留上限；完整读取后再比较，截断只发生在报告展示上
+fn judge_with_capture(
+    problem: &Problem,
+    lang_str: &str,
+    source: &str,
+    capture_cap: usize,
+) -> JudgeReport {
     let lang = match Lang::parse(lang_str) {
         Ok(l) => l,
         Err(e) => {
@@ -276,7 +322,7 @@ pub fn judge(problem: &Problem, lang_str: &str, source: &str) -> JudgeReport {
                 overall: CaseStatus::Ce,
                 compile_error: Some(e),
                 cases: Vec::new(),
-            }
+            };
         }
     };
 
@@ -287,7 +333,7 @@ pub fn judge(problem: &Problem, lang_str: &str, source: &str) -> JudgeReport {
                 overall: CaseStatus::Ce,
                 compile_error: Some(format!("创建临时目录失败: {e}")),
                 cases: Vec::new(),
-            }
+            };
         }
     };
     let src_path: PathBuf = workdir.path().join(lang.source_file());
@@ -306,7 +352,7 @@ pub fn judge(problem: &Problem, lang_str: &str, source: &str) -> JudgeReport {
                 overall: CaseStatus::Ce,
                 compile_error: Some(ce),
                 cases: Vec::new(),
-            }
+            };
         }
     };
 
@@ -314,8 +360,11 @@ pub fn judge(problem: &Problem, lang_str: &str, source: &str) -> JudgeReport {
     let mut cases = Vec::new();
 
     for (i, test) in problem.tests.iter().enumerate() {
-        let outcome = run_case(&mut *spawn, &test.input, time_limit);
+        let outcome = run_case(&mut *spawn, &test.input, time_limit, capture_cap);
+        // 输出超过上限时没法完整比较。管道是读到 EOF 才结束的，程序正常退出，所以判 WA 而不是 RE
+        let output_overflow = outcome.overflow && outcome.status == CaseStatus::Ac;
         let status = match outcome.status {
+            CaseStatus::Ac if output_overflow => CaseStatus::Wa,
             CaseStatus::Ac => {
                 if tokens_equal(&outcome.actual, &test.expected) {
                     CaseStatus::Ac
@@ -325,11 +374,20 @@ pub fn judge(problem: &Problem, lang_str: &str, source: &str) -> JudgeReport {
             }
             other => other,
         };
+        let actual = if output_overflow {
+            format!(
+                "{}\n…(输出超过 {} 上限，已截断)",
+                truncate(&outcome.actual),
+                limit_label(capture_cap)
+            )
+        } else {
+            truncate(&outcome.actual)
+        };
         cases.push(CaseResult {
             index: i + 1,
             status,
             time_ms: outcome.time_ms,
-            actual: truncate(&outcome.actual),
+            actual,
             expected: truncate(&test.expected),
         });
     }
@@ -348,20 +406,27 @@ pub fn judge(problem: &Problem, lang_str: &str, source: &str) -> JudgeReport {
 }
 
 #[tauri::command]
-pub fn run_problem(
+pub async fn run_problem(
     app: tauri::AppHandle,
     id: String,
     lang: String,
     source: String,
 ) -> Result<JudgeReport, String> {
-    let problem = crate::problems::get_problem(app, id)?;
-    Ok(judge(&problem, &lang, &source))
+    // 判题要编译并串行跑完所有测试点。同步 command 会在主线程内联执行，
+    // 评测期间窗口拖不动也点不了，所以挪到阻塞线程池
+    tauri::async_runtime::spawn_blocking(move || -> Result<JudgeReport, String> {
+        let problem = crate::problems::get_problem(app, id)?;
+        Ok(judge(&problem, &lang, &source))
+    })
+    .await
+    .map_err(|e| format!("评测任务异常退出: {e}"))?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::problems::{Example, Templates, TestCase};
+    use std::io::Cursor;
 
     fn make_problem(tests: Vec<(&str, &str)>, time_limit_ms: u64) -> Problem {
         Problem {
@@ -403,10 +468,7 @@ mod tests {
 
     #[test]
     fn judge_python_ac_and_wa() {
-        let problem = make_problem(
-            vec![("1 2", "3"), ("10 20", "30"), ("5 6", "11")],
-            2000,
-        );
+        let problem = make_problem(vec![("1 2", "3"), ("10 20", "30"), ("5 6", "11")], 2000);
         let report = judge(
             &problem,
             "python",
@@ -415,7 +477,11 @@ mod tests {
         assert_eq!(report.overall, CaseStatus::Ac);
         assert!(report.cases.iter().all(|c| c.status == CaseStatus::Ac));
 
-        let bad = judge(&problem, "python", "a, b = map(int, input().split()); print(a - b)");
+        let bad = judge(
+            &problem,
+            "python",
+            "a, b = map(int, input().split()); print(a - b)",
+        );
         assert_eq!(bad.overall, CaseStatus::Wa);
         assert_eq!(bad.cases[0].status, CaseStatus::Wa);
     }
@@ -473,11 +539,7 @@ mod tests {
     #[test]
     fn judge_tle_on_infinite_loop() {
         let problem = make_problem(vec![("1", "1")], 300);
-        let report = judge(
-            &problem,
-            "python",
-            "while True: pass",
-        );
+        let report = judge(&problem, "python", "while True: pass");
         assert_eq!(report.overall, CaseStatus::Tle);
     }
 
@@ -487,5 +549,94 @@ mod tests {
         let t = truncate(&s);
         assert!(t.ends_with("…(已截断)"));
         assert!(t.chars().count() < 2100);
+    }
+
+    #[test]
+    fn big_input_unread_stdin_still_hits_tle() {
+        // 输入 200 KB 超过管道缓冲区，程序不读 stdin：
+        // 写入不能挡住超时判定。程序 5 秒后自行退出，这样回归时测试会以 WA 失败而不是挂死
+        let input = "x".repeat(200 * 1024);
+        let problem = make_problem(vec![(input.as_str(), "1")], 300);
+        let start = Instant::now();
+        let report = judge(&problem, "python", "import time; time.sleep(5)");
+        assert_eq!(report.overall, CaseStatus::Tle);
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "超时判定被 stdin 写入拖住: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn large_output_correct_program_is_ac() {
+        // 输出 588889 字符，远超旧的 64 KB 读取上限：
+        // 读完之前关闭管道会让程序因 EPIPE 崩溃，被误判为 RE
+        let expected: String = (0..100_000)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(expected.len(), 588_889);
+        let problem = make_problem(vec![("1", expected.as_str())], 5000);
+        let report = judge(
+            &problem,
+            "python",
+            "import sys; sys.stdout.write(' '.join(map(str, range(100000))))",
+        );
+        assert_eq!(report.overall, CaseStatus::Ac);
+        assert!(report.cases.iter().all(|c| c.status == CaseStatus::Ac));
+    }
+
+    #[test]
+    fn read_capped_keeps_cap_and_reports_overflow() {
+        let data = vec![b'x'; 200 * 1024];
+        let (buf, overflow) = read_capped(Cursor::new(&data[..]), 64 * 1024);
+        assert_eq!(buf.len(), 64 * 1024);
+        assert!(overflow);
+
+        let (buf, overflow) = read_capped(Cursor::new(&data[..1000]), 64 * 1024);
+        assert_eq!(buf.len(), 1000);
+        assert!(!overflow);
+
+        // 恰好等于上限：后面没有多余数据，不算超出
+        let (buf, overflow) = read_capped(Cursor::new(&data[..64 * 1024]), 64 * 1024);
+        assert_eq!(buf.len(), 64 * 1024);
+        assert!(!overflow);
+    }
+
+    #[test]
+    fn output_over_limit_is_wa_not_re() {
+        // 超过上限的输出被继续读掉而不是关管道：程序正常退出，判 WA 并说明原因，而不是 RE
+        let cap = 64 * 1024;
+        let problem = make_problem(vec![("1", "x")], 5000);
+        let report = judge_with_capture(
+            &problem,
+            "python",
+            "import os; os.write(1, b'x' * 200000)",
+            cap,
+        );
+        assert_eq!(report.overall, CaseStatus::Wa);
+        let case = &report.cases[0];
+        assert_eq!(case.status, CaseStatus::Wa);
+        assert!(case.actual.contains("输出超过 64 KB 上限"));
+        // 报告里只保留截断后的前缀
+        assert!(case.actual.chars().count() < 2100);
+    }
+
+    #[test]
+    fn judge_runs_on_async_runtime() {
+        // run_problem 把 judge 交给 spawn_blocking，这里确认这条路径能正常拿到报告
+        let problem = make_problem(vec![("1 2", "3")], 2000);
+        let report = tauri::async_runtime::block_on(tauri::async_runtime::spawn_blocking(
+            move || -> Result<JudgeReport, String> {
+                Ok(judge(
+                    &problem,
+                    "python",
+                    "a, b = map(int, input().split()); print(a + b)",
+                ))
+            },
+        ))
+        .expect("评测任务异常退出")
+        .expect("评测失败");
+        assert_eq!(report.overall, CaseStatus::Ac);
     }
 }
