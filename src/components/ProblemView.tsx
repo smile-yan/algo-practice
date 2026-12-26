@@ -59,12 +59,15 @@ export default function ProblemView({ problem, onPassed }: Props) {
     return () => ro.disconnect();
   }, []);
 
-  // 切换题目或语言时：有草稿读草稿，没有则回退到模板
-  useEffect(() => {
+  // 切换语言：有草稿读草稿，没有则回退到模板。
+  // 在渲染阶段同步换掉代码，让以新语言重新挂载的编辑器（见下方 key）一开始就是对应代码
+  const [prevLang, setPrevLang] = useState(lang);
+  if (lang !== prevLang) {
+    setPrevLang(lang);
     setCode(loadDraft(problem.id, lang) ?? problem.templates[lang]);
     setReport(null);
     setError(null);
-  }, [problem, lang]);
+  }
 
   const descriptionHtml = useMemo(
     () => renderMarkdown(problem.description),
@@ -190,7 +193,8 @@ export default function ProblemView({ problem, onPassed }: Props) {
           </div>
 
           <div className="editor-box">
-            <CodeEditor value={code} lang={lang} onChange={handleChange} />
+            {/* 按语言重新挂载：撤销栈不跨语言，Cmd+Z 不会把上一门语言的代码撤回来 */}
+            <CodeEditor key={lang} value={code} lang={lang} onChange={handleChange} />
           </div>
 
           {error && <pre className="compile-error">{error}</pre>}
