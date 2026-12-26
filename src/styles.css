@@ -1,4 +1,6 @@
+/* 深色为基准，浅色由 <html data-theme="light"> 覆盖（见 index.html 的首帧脚本与 ThemeProvider） */
 :root {
+  color-scheme: dark;
   --bg: #1e1f24;
   --bg-sidebar: #26272e;
   --bg-panel: #2a2b33;
@@ -11,6 +13,28 @@
   --tle: #d29922;
   --re: #bc8cff;
   --ce: #ff7b72;
+  --ce-text: #ffb3ae;
+  --diff-entry: #7ee787;
+  --diff-easy: #56d4dd;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-sidebar: #f6f7f9;
+  --bg-panel: #eff1f4;
+  --border: #d5d8de;
+  --text: #1f2328;
+  --text-dim: #636c76;
+  --accent: #2f6fe4;
+  --ac: #1a7f37;
+  --wa: #cf222e;
+  --tle: #9a6700;
+  --re: #8250df;
+  --ce: #a40e26;
+  --ce-text: #a40e26;
+  --diff-entry: #1a7f37;
+  --diff-easy: #1b7c8c;
 }
 
 * {
@@ -98,6 +122,21 @@ body {
   gap: 8px;
 }
 
+/* 侧边栏很窄时标题让位给按钮 */
+.sidebar-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .icon-btn {
   background: transparent;
   border: 1px solid var(--border);
@@ -112,6 +151,30 @@ body {
 .icon-btn:hover {
   color: var(--text);
   border-color: var(--accent);
+}
+
+/* ---------- 主题切换 ---------- */
+.theme-switch {
+  display: flex;
+  gap: 4px;
+}
+
+.theme-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+}
+
+.theme-btn.active {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.sidebar-rail .theme-switch {
+  flex-direction: column;
 }
 
 .sidebar-rail {
@@ -214,8 +277,8 @@ body {
   border: 1px solid var(--border);
 }
 
-.diff-entry { color: #7ee787; }
-.diff-easy { color: #56d4dd; }
+.diff-entry { color: var(--diff-entry); }
+.diff-easy { color: var(--diff-easy); }
 .diff-medium { color: var(--tle); }
 .diff-hard { color: var(--wa); }
 
@@ -439,7 +502,7 @@ pre {
 .compile-error {
   margin: 8px 0;
   border-color: var(--ce);
-  color: #ffb3ae;
+  color: var(--ce-text);
   max-height: 200px;
   overflow-y: auto;
 }

@@ -51,3 +51,12 @@ export function loadBool(key: string, fallback: boolean): boolean {
 export function saveBool(key: string, value: boolean) {
   localStorage.setItem(key, value ? "1" : "0");
 }
+
+/** 读取字符串类型的界面偏好，缺省返回 fallback */
+export function loadText(key: string, fallback: string): string {
+  return localStorage.getItem(key) ?? fallback;
+}
+
+export function saveText(key: string, value: string) {
+  localStorage.setItem(key, value);
+}

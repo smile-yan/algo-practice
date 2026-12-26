@@ -11,7 +11,9 @@ import {
   type StateCommand,
 } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
+import { lightEditorTheme } from "../lib/editor-theme";
 import type { Lang } from "../lib/api";
+import { useTheme } from "./ThemeProvider";
 
 type SyntaxNode = ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]>;
 
@@ -183,12 +185,13 @@ const editKeymap = Prec.high(
 );
 
 export default function CodeEditor({ value, lang, onChange }: Props) {
+  const { resolvedTheme } = useTheme();
   const extensions = [lang === "python" ? python() : cpp(), editKeymap];
   return (
     <CodeMirror
       value={value}
       height="100%"
-      theme={oneDark}
+      theme={resolvedTheme === "dark" ? oneDark : lightEditorTheme}
       extensions={extensions}
       onChange={onChange}
       // Tab / Enter 交给上面的 editKeymap，关掉封装库默认的“Tab 整行缩进”

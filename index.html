@@ -4,9 +4,33 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Algo Practice</title>
+    <script>
+      // 首帧前按已保存的偏好（algo:ui.theme）或系统外观设置主题，避免闪屏。
+      // 判定规则与 src/lib/theme.ts 保持一致
+      (function () {
+        var saved = "system";
+        try {
+          saved = localStorage.getItem("algo:ui.theme") || "system";
+        } catch (e) {}
+        var dark =
+          saved === "dark" ||
+          (saved !== "light" &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      })();
+    </script>
+    <style>
+      /* 样式表加载前的底色，值与 styles.css 的 --bg 一致 */
+      html {
+        background: #1e1f24;
+      }
+      html[data-theme="light"] {
+        background: #ffffff;
+      }
+    </style>
   </head>
 
-  <body style="background: #1e1f24">
+  <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

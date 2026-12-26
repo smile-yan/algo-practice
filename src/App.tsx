@@ -4,6 +4,7 @@ import { loadBool, loadNum, loadPassed, markPassed, saveBool, saveNum } from "./
 import ProblemList from "./components/ProblemList";
 import ProblemView from "./components/ProblemView";
 import ResizeHandle from "./components/ResizeHandle";
+import ThemeSwitch from "./components/ThemeSwitch";
 
 const SIDEBAR_W_KEY = "algo:ui.sidebarW";
 const SIDEBAR_COLLAPSED_KEY = "algo:ui.sidebarCollapsed";
@@ -76,20 +77,24 @@ export default function App() {
           >
             »
           </button>
+          <ThemeSwitch />
           <span className="rail-title">Algo Practice</span>
         </div>
       ) : (
         <>
           <aside className="sidebar" style={{ width: sidebarW }}>
             <div className="sidebar-title">
-              <span>Algo Practice</span>
-              <button
-                className="icon-btn"
-                onClick={() => toggleCollapsed(true)}
-                title="折叠侧边栏"
-              >
-                «
-              </button>
+              <span className="sidebar-name">Algo Practice</span>
+              <div className="sidebar-actions">
+                <ThemeSwitch />
+                <button
+                  className="icon-btn"
+                  onClick={() => toggleCollapsed(true)}
+                  title="折叠侧边栏"
+                >
+                  «
+                </button>
+              </div>
             </div>
             {loadError && <div className="sidebar-error">{loadError}</div>}
             <ProblemList
