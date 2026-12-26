@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -11,6 +11,9 @@ use crate::problems::Problem;
 const MAX_CAPTURE: usize = 64 * 1024 * 1024;
 /// 存入报告的文本截断长度
 const MAX_REPORT_CHARS: usize = 2000;
+/// 新编译程序首次执行的空跑上限。空跑只为消耗系统的首次启动检查
+/// （macOS 上进程会被冻结最长约 3 秒），见 `warm_up`
+const WARMUP_LIMIT: Duration = Duration::from_secs(4);
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "UPPERCASE")]
@@ -304,6 +307,42 @@ fn run_case(
     }
 }
 
+/// 新编译出的程序第一次运行前，系统会先做一次性的安全检查：macOS 上是 Gatekeeper 评估，
+/// 带一次联网查询，查询期间进程被冻结 0.3 ~ 3 秒，期间启动同一程序的其他进程也一起排队等待。
+/// 这段等待和程序快慢无关，却会被算进第一个测试点的耗时，足以把正确的程序判成 TLE。
+/// 所以先拿第一组数据不计时空跑一次把检查消耗掉，输出全部丢弃；空跑自己停不下来就到上限杀掉。
+/// 用真实数据而不是空输入：读到 EOF 就停不下来的程序不会每次评测都白等一个上限
+fn warm_up(spawn: &mut dyn FnMut() -> Command, input: &str) {
+    let start = Instant::now();
+    let Some(stdin) = stdin_file(input) else {
+        return;
+    };
+    if let Ok(mut child) = spawn()
+        .stdin(Stdio::from(stdin))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        while let Ok(None) = child.try_wait() {
+            if start.elapsed() >= WARMUP_LIMIT {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// 把一组输入写进匿名临时文件并回到开头，当作 stdin 交给空跑的程序：
+/// 不用管道和写入线程，程序不读也没关系；文件关闭时自动删除
+fn stdin_file(input: &str) -> Option<std::fs::File> {
+    let mut file = tempfile::tempfile().ok()?;
+    file.write_all(input.as_bytes()).ok()?;
+    file.rewind().ok()?;
+    Some(file)
+}
+
 pub fn judge(problem: &Problem, lang_str: &str, source: &str) -> JudgeReport {
     judge_with_capture(problem, lang_str, source, MAX_CAPTURE)
 }
@@ -355,6 +394,14 @@ fn judge_with_capture(
             };
         }
     };
+
+    // 新编译出的二进制先用第一组数据不计时空跑一次，吸收系统的首次启动检查，见 warm_up。
+    // Python 执行的是系统里早已存在的解释器，没有这一步
+    if matches!(lang, Lang::Cpp | Lang::C) {
+        if let Some(first) = problem.tests.first() {
+            warm_up(&mut *spawn, &first.input);
+        }
+    }
 
     let time_limit = Duration::from_millis(problem.time_limit_ms.max(100));
     let mut cases = Vec::new();
@@ -427,6 +474,7 @@ mod tests {
     use super::*;
     use crate::problems::{Example, Templates, TestCase};
     use std::io::Cursor;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn make_problem(tests: Vec<(&str, &str)>, time_limit_ms: u64) -> Problem {
         Problem {
@@ -534,6 +582,66 @@ mod tests {
         let report = judge(&problem, "cpp", "int main( { this is not c++");
         assert_eq!(report.overall, CaseStatus::Ce);
         assert!(!report.compile_error.unwrap().is_empty());
+    }
+
+    #[test]
+    fn judge_cpp_fresh_binary_not_tle_on_first_cases() {
+        if find_tool(&["g++", "clang++", "c++"]).is_none() {
+            eprintln!("跳过：无 C++ 编译器");
+            return;
+        }
+        // 新编译的程序首次执行前，系统会先做一次性的安全检查（macOS 上 Gatekeeper 会联网查询，
+        // 查询期间进程被冻结 0.3 ~ 3 秒）。时限压到低于这段冻结，前几个测试点也必须 AC：
+        // 说明等待被空跑吸收，没有算进运行时间。
+        // 检查结果按二进制内容缓存，固定源码第二次运行就不会再被冻结，所以每次塞一个不同的数
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let source = format!(
+            "#include <iostream>\nint main(){{long long a,b;std::cin>>a>>b;if(a=={}&&b=={})return 2;std::cout<<a+b<<'\\n';}}",
+            (nonce >> 32) as u32,
+            nonce as u32,
+        );
+        let problem = make_problem(vec![("3 4", "7"), ("100 200", "300"), ("0 0", "0")], 200);
+        let report = judge(&problem, "cpp", &source);
+        assert_eq!(report.overall, CaseStatus::Ac, "{report:?}");
+        assert!(report.cases.iter().all(|c| c.status == CaseStatus::Ac));
+    }
+
+    #[test]
+    fn warm_up_kills_program_that_never_exits() {
+        // 空跑停不下来时必须被上限杀掉，否则整个评测卡在这一步。
+        // 程序 30 秒后自行退出，这样回归时（杀不掉）测试以耗时断言失败，而不是挂死
+        let python = find_tool(&["python3", "python"]).expect("未找到 Python 解释器");
+        let start = Instant::now();
+        warm_up(
+            &mut || {
+                let mut cmd = Command::new(&python);
+                cmd.args(["-c", "import time; time.sleep(30)"]);
+                cmd
+            },
+            "",
+        );
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= WARMUP_LIMIT && elapsed < WARMUP_LIMIT + Duration::from_secs(5),
+            "空跑没有在上限处结束: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn stdin_file_holds_input_and_reads_from_start() {
+        // 空跑喂的是第一组数据：内容要完整，读指针要回到开头
+        let mut file = stdin_file("3 4\n").expect("创建临时文件失败");
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "3 4\n");
+
+        let mut empty = stdin_file("").expect("创建临时文件失败");
+        let mut text = String::new();
+        empty.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "");
     }
 
     #[test]
